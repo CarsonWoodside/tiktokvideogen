@@ -163,5 +163,12 @@ class Compositor:
             s.blit(b, b.get_rect(center=(self.W / 2, cy)))
         return s
 
+    def draw_outro(self, p: float, fresh_sims: list[Simulation]) -> None:
+        if not hasattr(self, "_fresh"):
+            self._fresh = [Renderer(fs, self.th, r.W, r.H, None,
+                                    racer_color=self.colors[i] if self.n > 1 else None, finale=self.finale)
+                           for i, (fs, r) in enumerate(zip(fresh_sims, self.renderers))]
+        self.draw(0.0, outro=p, fresh=self._fresh)
+
     def frame_bytes(self) -> bytes:
         return pygame.image.tobytes(self.surf, "RGB")

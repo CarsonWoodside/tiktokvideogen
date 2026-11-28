@@ -166,6 +166,8 @@ class Simulation:
         self.energy = 0.5 * cfg.ball_speed ** 2
         self.last_pop_t = 0.0
         self.has_popped = False
+        self.record_trace = False                  # renderer turns this on: ball position every step
+        self.trace: list[tuple[float, float]] = []
 
         if cfg.hot_start:
             self._hot_start()
@@ -291,6 +293,8 @@ class Simulation:
                     self._bounce(self.grind_angle)
 
         self.t += dt
+        if self.record_trace:
+            self.trace.append((self.x, self.y))
         if self.finished_at is not None and self.t >= self.finished_at + c.end_hold:
             self.done = True
         if self.t >= c.max_seconds:

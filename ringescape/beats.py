@@ -28,6 +28,38 @@ class SongInfo:
     drop: float | None = None          # video time
     song_beats: list[float] = field(default_factory=list)  # song times (whole track)
     drops: list[tuple[float, float]] = field(default_factory=list)  # (song time, strength dB)
+    key_root: int = 9                  # pitch class 0=C .. 11=B (default A)
+    key_mode: str = "minor"
+    key_conf: float = 0.0
+
+
+KEY_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
+# Krumhansl-Kessler key profiles.
+_MAJOR = np.array([6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88])
+_MINOR = np.array([6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17])
+
+
+def detect_key(mono: np.ndarray) -> tuple[int, str, float]:
+    """Estimate the song's key from a long-window chroma profile."""
+    n, hop = 8192, 5512
+    if len(mono) < n * 2:
+        return 9, "minor", 0.0
+    frames = np.lib.stride_tricks.sliding_window_view(mono, n)[::hop]
+    win = np.hanning(n).astype(np.float32)
+    mag = np.zeros(n // 2 + 1)
+    for a in range(0, len(frames), 64):
+        mag += np.abs(np.fft.rfft(frames[a:a + 64] * win, axis=1)).sum(axis=0)
+    freqs = np.fft.rfftfreq(n, 1.0 / BSR)
+    m = (freqs > 80) & (freqs < 2000)
+    pc = np.round(69 + 12 * np.log2(freqs[m] / 440.0)).astype(int) % 12
+    chroma = np.bincount(pc, weights=np.sqrt(mag[m]), minlength=12)
+    best = (-2.0, 9, "minor")
+    for root in range(12):
+        for mode, prof in (("major", _MAJOR), ("minor", _MINOR)):
+            r = float(np.corrcoef(chroma, np.roll(prof, root))[0, 1])
+            if r > best[0]:
+                best = (r, root, mode)
+    return best[1], best[2], best[0]
 
 
 def _spectrogram(mono: np.ndarray) -> np.ndarray:
@@ -176,6 +208,8 @@ def analyse_song(path: str, song_start: float | str, video_max: float, drop: str
     bpm = estimate_tempo(env)
     song_beats = track_beats(env, bpm)
     drops = find_drops(S)
+    key_root, key_mode, key_conf = detect_key(mono)
+    log(f"  key ~{KEY_NAMES[key_root]} {key_mode} (confidence {key_conf:.2f})")
     log(f"  tempo ~{bpm:.0f} BPM, {len(song_beats)} beats, "
         f"{len(drops)} drop(s) found" + (f" (strongest at {drops[0][0]:.1f}s)" if drops else ""))
 
@@ -196,7 +230,8 @@ def analyse_song(path: str, song_start: float | str, video_max: float, drop: str
             start = float(song_beats[k])
 
     beats = [float(b - start) for b in song_beats if 0 <= b - start <= video_max + 1]
-    info = SongInfo(start=start, bpm=bpm, beats=beats, song_beats=song_beats.tolist(), drops=drops)
+    info = SongInfo(start=start, bpm=bpm, beats=beats, song_beats=song_beats.tolist(), drops=drops,
+                    key_root=key_root, key_mode=key_mode, key_conf=key_conf)
 
     if drop == "none":
         return info

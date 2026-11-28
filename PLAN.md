@@ -17,7 +17,7 @@ This document says where the generator is now, what limits quality, and a phased
 
 ---
 
-## Phase 1: picture quality (biggest visible win) · about 2–3 days
+## Phase 1: picture quality (biggest visible win) · ✅ DONE
 
 ### 1.1 GPU renderer with shader-drawn rings
 - **What:** replace the pygame line drawing with a fragment shader (moderngl, headless). Each pixel works out its own radius and angle, then looks up "which ring, and is this angle inside a gap?" from a small texture of gap angles and widths. Everything else moves to the GPU too: the glow, sparks (instanced points) and the ball.
@@ -54,7 +54,7 @@ This document says where the generator is now, what limits quality, and a phased
 
 ---
 
-## Phase 2: sound that feels designed · about 1–2 days
+## Phase 2: sound that feels designed · ✅ DONE (finale-on-downbeat waits for Phase 3.1)
 
 ### 2.1 Loudness and mastering
 - Normalise the final mix to **−14 LUFS integrated, −1 dBTP**, which is what TikTok and other platforms target. That means a K-weighted loudness measurement plus a look-ahead true-peak limiter, replacing today's tanh soft clip.

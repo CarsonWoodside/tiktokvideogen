@@ -15,6 +15,25 @@ This is the upgraded version of `..\Generator`. It makes the same "ball breaks o
 | **Auto hook titles** | `--title auto` | none |
 | **Batch mode:** many variations at once, with a manifest | `batch.py` | |
 
+**Rendering and sound (new):**
+- **GPU renderer** (default): every ring and gap edge is computed exactly in a shader, so it's perfectly smooth with no jagged edges or shimmer, and about 2× faster. It adds:
+  - real bloom, film grain, and chromatic aberration on the drop and finale
+  - motion blur and a ribbon trail on the ball
+  - squash and stretch on bounce, plus impact ripples
+  - rings that shatter into fragments
+  - a camera shake and zoom punch
+  - the bundled **Anton** font (OFL licence)
+
+  `--hq` adds 2× supersampling. `--renderer cpu` falls back to the original pygame renderer, and that happens automatically if no GPU is available.
+- **TikTok-safe layout:** text stays clear of the top tabs, the right-hand button column and the bottom caption. `--safe-area` shades those areas so you can check.
+- **Upload-proof encoding:**
+  - x264 `slow` preset with `animation` tune, CRF 16 and adaptive quantisation
+  - BT.709 colour tags
+  - optional `--sharpen`
+- **Real filter sweep:** the song's cutoff glides from about 750Hz up to 20kHz as breakthroughs start, and back down after. It's two cascaded biquads retuned every 5ms, rather than a blend of two copies.
+- **Sound effects in the song's key:** the key is detected (5 of 5 correct on test songs). Ring-break plucks climb that key's scale as the rings run out, and bounce thuds duck under the song's kick drum.
+- **Mastered loudness:** a two-pass EBU R128 pass to **−14 LUFS / −1 dBTP**, the level TikTok, Reels and Shorts normalise to. Change it with `--loudness`, or turn it off with `--loudness off`.
+
 The **hard rules** from before still apply to every video and every ball:
 - never longer than `--max-length` (35s)
 - the first ring breaks within `--first-break` (1s)
@@ -32,7 +51,7 @@ python -m venv .venv                                     # already done here
 .venv\Scripts\python -m pip install -r requirements.txt
 ```
 
-FFmpeg must be on PATH (`winget install Gyan.FFmpeg`). It's already installed on this PC.
+FFmpeg must be on PATH (`winget install Gyan.FFmpeg`); it's already installed on this PC. The GPU renderer needs an OpenGL 3.3 graphics driver, which any recent NVIDIA, AMD or Intel GPU has; without one it falls back to the CPU renderer.
 
 ## 2. Single videos
 
@@ -143,6 +162,12 @@ Run `.venv\Scripts\python generate.py --help` and `.venv\Scripts\python batch.py
 | `--drop-at SECONDS` | ~55% in | where in the *video* the drop lands (used with `--song-start auto`) |
 | `--no-beat-sync` | | |
 | `--fx-volume` | 0.6 | drop and finale booms |
+| `--renderer gpu\|cpu` | gpu | shader renderer, or the original pygame one |
+| `--hq` | off | 2× supersampling (GPU) |
+| `--sharpen` | off | gentle sharpen before encoding |
+| `--safe-area` | off | shade TikTok's UI areas (debug) |
+| `--loudness LUFS\|off` | -14 | mastering target |
+| `--muffle-cutoff HZ` | 750 | filter cutoff while muffled |
 
 ## 6. Files
 
@@ -152,7 +177,9 @@ Run `.venv\Scripts\python generate.py --help` and `.venv\Scripts\python batch.py
 | `ringescape/sim.py` | physics, plus the director: rules, beat sync, drop, near misses, stall, pacing |
 | `ringescape/beats.py` | tempo, beat and drop detection |
 | `ringescape/search.py` | seed search: the most engaging single run, or the most exciting race |
-| `ringescape/render.py` | draws one panel: rings, glow, sparks, shockwaves, explosion, flash |
+| `ringescape/gpu.py` | GPU renderer: shader rings, sprites, bloom/post, text, safe-area layout |
+| `ringescape/render.py` | CPU renderer (fallback): draws one panel with pygame |
+| `ringescape/fonts/` | Anton font + its OFL licence |
 | `ringescape/video.py` | puts panels together, plus title, race labels, banners, shake and the loop outro |
 | `ringescape/audio.py` | muffle/unmuffle mix, panned racer sound effects, drop and finale booms |
 | `ringescape/batch.py` | batch runs and the manifest |

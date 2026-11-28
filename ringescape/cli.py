@@ -111,8 +111,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     g = p.add_argument_group("audio")
     g.add_argument("--song-volume", type=float, default=1.0)
-    g.add_argument("--muffle-cutoff", type=float, default=900.0,
-                   help="low-pass cutoff (Hz) while the ball is just bouncing; lower = more muffled")
+    g.add_argument("--muffle-cutoff", type=float, default=750.0,
+                   help="filter cutoff (Hz) while the ball is just bouncing; lower = more muffled")
+    g.add_argument("--loudness", default="-14",
+                   help="master to this many LUFS (TikTok/Reels/Shorts use -14), or 'off'")
     g.add_argument("--muffle-volume", type=float, default=0.9)
     g.add_argument("--open-hold", type=float, default=0.15, help="seconds the song stays clear after a break")
     g.add_argument("--attack", type=float, default=0.02)
@@ -127,7 +129,13 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--width", type=int, default=1080)
     g.add_argument("--height", type=int, default=1920)
     g.add_argument("--fps", type=int, default=60, help=f"must divide {PHYSICS_HZ}")
-    g.add_argument("--crf", type=int, default=18)
+    g.add_argument("--crf", type=int, default=16, help="x264 quality (lower = better)")
+    g.add_argument("--renderer", choices=["gpu", "cpu"], default="gpu",
+                   help="gpu = shader renderer (sharp, fast); cpu = original pygame renderer")
+    g.add_argument("--hq", action="store_true", help="2x supersampling (GPU): even smoother edges and sparks")
+    g.add_argument("--sharpen", action="store_true", help="gentle sharpen before encoding (helps after upload)")
+    g.add_argument("--safe-area", action="store_true",
+                   help="debug: shade TikTok's UI areas (top tabs, right buttons, bottom caption)")
     g.add_argument("--keep-temp", action="store_true")
     return p
 
@@ -179,12 +187,14 @@ def main(argv: list[str] | None = None) -> dict:
     # ------------------------------------------------------------ song sync
     song_start = 0.0 if args.song_start == "auto" else float(args.song_start)
     beats, drop_time = (), None
-    if args.song and (not args.no_beat_sync or args.song_start == "auto"):
+    key = (9, "minor")
+    if args.song:
         from .beats import analyse_song
         print("Analysing song (tempo, beats, drop)...")
         drop_at = args.drop_at if args.drop_at is not None else round(max_len * 0.55, 1)
         info = analyse_song(args.song, args.song_start, max_len, args.drop, drop_at)
         song_start = info.start
+        key = (info.key_root, info.key_mode)
         if args.song_start == "auto":
             print(f"  starting the song at {song_start:.2f}s")
         if not args.no_beat_sync:
@@ -271,17 +281,35 @@ def main(argv: list[str] | None = None) -> dict:
     video_tmp, wav_tmp = tmp / "video.mp4", tmp / "audio.wav"
 
     # ---------------------------------------------------------------- render
-    from .video import Compositor
-
     sims = [Simulation(c) for c in cfgs]
     finale = not args.no_finale
-    comp = Compositor(sims, theme, args.width, args.height, args.font, title, names, colors, finale)
-    print(f"Rendering {args.width}x{args.height} @ {args.fps}fps, {n} ball(s), {args.rings} rings -> {out}")
+    comp = None
+    if args.renderer == "gpu":
+        try:
+            from .gpu import GpuCompositor
+            comp = GpuCompositor(sims, theme, args.width, args.height, args.font, title, names, colors, finale,
+                                 ss=2 if args.hq else 1, safe_area=args.safe_area)
+        except Exception as e:      # no usable GPU / driver: fall back rather than fail
+            print(f"GPU renderer unavailable ({type(e).__name__}: {e}); using the CPU renderer.")
+            sims = [Simulation(c) for c in cfgs]
+    if comp is None:
+        from .video import Compositor
+        comp = Compositor(sims, theme, args.width, args.height, args.font, title, names, colors, finale)
+    kind = "GPU" + (" 2x supersampled" if args.hq and args.renderer == "gpu" else "")         if type(comp).__name__ == "GpuCompositor" else "CPU"
+    print(f"Rendering {args.width}x{args.height} @ {args.fps}fps ({kind}), {n} ball(s), {args.rings} rings -> {out}")
+    # Encoding tuned to survive TikTok's re-encode: slow preset, animation tune,
+    # adaptive quant that protects flat gradients, explicit BT.709 colour.
+    vf = "scale=out_color_matrix=bt709:out_range=tv"
+    if args.sharpen:
+        vf = "unsharp=5:5:0.5:5:5:0.0," + vf
     enc = subprocess.Popen(
         ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
          "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{args.width}x{args.height}", "-r", str(args.fps),
-         "-i", "-", "-c:v", "libx264", "-preset", "medium", "-crf", str(args.crf),
-         "-pix_fmt", "yuv420p", str(video_tmp)],
+         "-i", "-", "-vf", vf, "-c:v", "libx264", "-preset", "slow", "-tune", "animation",
+         "-crf", str(args.crf), "-x264-params", "aq-mode=3:aq-strength=0.9",
+         "-maxrate", "30M", "-bufsize", "60M", "-pix_fmt", "yuv420p",
+         "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
+         str(video_tmp)],
         stdin=subprocess.PIPE)
     dt = 1.0 / args.fps
     frames = 0
@@ -308,14 +336,10 @@ def main(argv: list[str] | None = None) -> dict:
         if args.loop:
             # Rebuild: fresh copies of the starting state sweep back in, so the
             # final frame matches frame 1 and the video loops seamlessly.
-            from .render import Renderer
             fresh_sims = [Simulation(c) for c in cfgs]
-            fresh = [Renderer(fs, theme, r.W, r.H, args.font,
-                              racer_color=colors[i] if n > 1 else None, finale=finale)
-                     for i, (fs, r) in enumerate(zip(fresh_sims, comp.renderers))]
             k = max(2, round(args.loop_seconds * args.fps))
             for j in range(1, k):
-                comp.draw(frames * dt, outro=j / k, fresh=fresh)
+                comp.draw_outro(j / k, fresh_sims)
                 enc.stdin.write(comp.frame_bytes())
                 frames += 1
     finally:
@@ -369,7 +393,8 @@ def main(argv: list[str] | None = None) -> dict:
         pop_volume=0 if args.no_sfx else args.pop_volume,
         bounce_volume=0 if args.no_sfx else args.bounce_volume,
         pop_sound=args.pop_sound, bounce_sound=args.bounce_sound,
-        fx_volume=0 if args.no_sfx else args.fx_volume, finale_at=fin if finale else None)
+        fx_volume=0 if args.no_sfx else args.fx_volume, finale_at=fin if finale else None,
+        key=key, loudness=None if str(args.loudness).lower() == "off" else float(args.loudness))
     audio.write_wav(wav_tmp, soundtrack)
 
     print("Muxing...")

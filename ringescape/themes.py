@@ -91,9 +91,19 @@ THEMES: dict[str, dict] = {
 }
 
 
+# Optional look settings (GPU renderer). Any theme may override them.
+LOOK_DEFAULTS = {
+    "bloom": 0.38,            # strength of the bloom glow on bright things
+    "bloom_threshold": 0.8,   # brightness where bloom starts
+    "grain": 0.022,           # film grain amount (also helps TikTok's encoder keep detail)
+    "vignette_amount": 0.18,  # extra edge darkening
+    "aberration": 0.004,      # peak chromatic aberration on the drop / finale
+}
+
+
 def load_theme(name_or_path: str) -> dict:
     if name_or_path in THEMES:
-        return dict(THEMES[name_or_path])
+        return {**LOOK_DEFAULTS, **THEMES[name_or_path]}
     p = Path(name_or_path)
     if not p.is_file():
         raise SystemExit(f"Unknown theme '{name_or_path}'. Built-in themes: {', '.join(THEMES)} "
@@ -102,7 +112,7 @@ def load_theme(name_or_path: str) -> dict:
     base = data.pop("base", "midnight")
     if base not in THEMES:
         raise SystemExit(f"Theme file {p} has unknown base '{base}'")
-    theme = dict(THEMES[base])
+    theme = {**LOOK_DEFAULTS, **THEMES[base]}
     unknown = set(data) - set(theme)
     if unknown:
         raise SystemExit(f"Theme file {p} has unknown keys: {', '.join(sorted(unknown))}")

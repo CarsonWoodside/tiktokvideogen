@@ -160,6 +160,7 @@ Run `.venv\Scripts\python generate.py --help` and `.venv\Scripts\python batch.py
 | `--song-start auto\|SECONDS` | 0 | |
 | `--drop auto\|none\|SECONDS` | auto | the drop's time in the *song* |
 | `--drop-at SECONDS` | ~55% in | where in the *video* the drop lands (used with `--song-start auto`) |
+| `--drop-length SECONDS` | ~1.2 | how long the ball keeps breaking through (song at normal sound) after the drop, before it's trapped again |
 | `--no-beat-sync` | | |
 | `--fx-volume` | 0.6 | drop and finale booms |
 | `--renderer gpu\|cpu` | gpu | shader renderer, or the original pygame one |

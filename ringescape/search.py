@@ -36,6 +36,7 @@ class RunStats:
     overdrive: bool
     drop_planned: bool
     drop_hit: bool
+    drop_error: float      # how far (s) a held drop was from --drop-length
     near_misses: int
     pops: np.ndarray       # pop times, for race timelines
 
@@ -52,7 +53,15 @@ class RunStats:
         b = self.max_idle + self.first_pop + self.mean_idle + 0.1 * abs(self.length - mid)
         b += 1.5 if self.overdrive else 0.0
         b += 2.0 if (self.drop_planned and not self.drop_hit) else 0.0
+        b += 4.0 * self.drop_error
         return b
+
+
+def _drop_error(sim: Simulation) -> float:
+    if sim.cfg.drop_length is None or sim.drop_started is None:
+        return 0.0
+    end = sim.drop_ended if sim.drop_ended is not None else sim.t
+    return abs(end - sim.drop_started - sim.cfg.drop_length)
 
 
 def analyse(sim: Simulation, tail: float) -> RunStats:
@@ -63,7 +72,7 @@ def analyse(sim: Simulation, tail: float) -> RunStats:
                   finish=end if finished else float("inf"), length=end + tail,
                   overdrive=sim.overdrive, drop_planned=sim.drop_time is not None,
                   drop_hit=any(e.kind == "drop" for e in sim.events),
-                  near_misses=sim.near_misses, pops=pops)
+                  drop_error=_drop_error(sim), near_misses=sim.near_misses, pops=pops)
     if not len(pops):
         return RunStats(max_idle=end, mean_idle=end, first_pop=end, bursts=0, biggest_burst=0, **common)
     idles = np.diff(np.concatenate([[0.0], pops])).tolist()

@@ -66,6 +66,7 @@ class SimConfig:
     drop_hold: float = 1.8           # quiet build-up before the drop (no new breakthroughs)
     drop_boost: float = 1.7          # pop-rate multiplier during the drop burst
     drop_power: float = 1.2          # seconds after the drop the ball smashes through anything
+    drop_length: float | None = None # keep breaking through for exactly this long after the drop, then trap
 
     # Tension.
     near_miss: bool = False          # aim some bounces to clip the very edge of a gap
@@ -157,6 +158,9 @@ class Simulation:
         self.boosting = False                      # drop burst in progress
         self.drop_done = self.drop_time is None
         self.power_until = -1.0                    # drop "power" window end time
+        self.drop_started: float | None = None
+        self.drop_ended: float | None = None       # first bounce (or the finish) after the drop
+        self.drop_reserve = 0                      # rings a held drop must leave behind
         self.last_near_t = -10.0
         self.near_misses = 0
         self.finished_at: float | None = None
@@ -255,7 +259,12 @@ class Simulation:
             if not self.overdrive and dl - self.t <= rem / (c.pop_rate * 3.0):
                 self.overdrive = True
             need = rem / max(dl - self.t, 0.2) * 1.4
-            rate = max(rate, need)
+            if self._holding_drop():
+                rate = self._drop_rate(rate)
+            else:
+                rate = max(rate, need)
+        elif self._holding_drop():
+            rate = self._drop_rate(rate)
         self.budget = min(self.budget + rate * dt, max(1.0, rate * dt))
         self.shift *= math.exp(-c.collapse_rate * dt)
 
@@ -314,10 +323,61 @@ class Simulation:
         """Overdrive, or the drop's power window: break rings whatever the gaps say."""
         return self.overdrive or self.t < self.power_until
 
+    DROP_STEER = 0.4        # seconds before the end of a held drop to start sliding off the gap
+    DROP_TRAP = 1.2         # seconds the ball is kept trapped after a held drop
+    DROP_STEER_MAX = 0.4    # longest the ball may slide past the end to find solid ring
+
+    def _holding_drop(self) -> bool:
+        """Inside a drop_length window (overdrive wins: the deadline is a hard rule)."""
+        return (self.cfg.drop_length is not None and self.drop_started is not None
+                and self.t < self.power_until and not self.overdrive)
+
+    def _trapping(self) -> bool:
+        """Around the end of a drop_length window: get the ball onto solid ring."""
+        return (self.cfg.drop_length is not None and self.drop_started is not None
+                and self.drop_ended is None and not self.overdrive
+                and -min(self.DROP_STEER, self.cfg.drop_length / 2) <= self.t - self.power_until < self.DROP_STEER_MAX)
+
+    def _drop_rate(self, rate: float) -> float:
+        """Rings/s during a held drop: the usual big hit first, then a steady pace
+        that leaves rings over for the rest of the video."""
+        c = self.cfg
+        if self.t - self.drop_started > c.drop_power:
+            # Aim to have few enough rings left that the trap afterwards isn't rushed.
+            end, rem = self._schedule() if c.deadline is not None else (c.max_seconds, self.remaining)
+            room = end - self.power_until - self.DROP_TRAP - 1.5
+            spare = rem - max(0.0, room) * c.pop_rate / 1.6
+            rate = max(rem / max(end - self.t, 0.2), spare / max(self.power_until - self.t, 0.2))
+            rate = max(25.0, min(rate, c.pop_rate))
+        left = max(self.power_until - self.t, 1.0 / PHYSICS_HZ)
+        return min(rate, max(8.0, (self.remaining - self.drop_reserve) / left))
+
+    def _solid_offset(self, theta: float) -> float:
+        """How far to slide to be on solid ring when the held drop ends."""
+        left = max(0.0, self.power_until - self.t)
+        ahead = int(self._drop_rate(self.cfg.pop_rate) * left) if left else 0
+        i = min(self.cfg.rings - 1, self.first + ahead)
+        r, t = self.ring_radius(0), self.t + left
+        clear = math.radians(3)
+        if self._edge_dist(i, theta, r, t) > clear:
+            return 0.0
+        off = self.ring_offset(i, t)
+        edges = [p + off + s * (h - self._ball_half(r) + clear + 0.01)
+                 for p, h in zip(self.phase[i], self.half_gap[i]) for s in (-1, 1)]
+        ok = [a for a in edges if self._edge_dist(i, a, r, t) > clear]
+        return min((self._ang_diff(a, theta) for a in ok), key=abs, default=0.0)
+
+    def _end_drop(self) -> None:
+        if self.drop_started is not None and self.drop_ended is None:
+            self.drop_ended = self.t
+
     def _trigger_drop(self) -> None:
         self.drop_done = True
         self.boosting = True
-        self.power_until = self.t + self.cfg.drop_power
+        c = self.cfg
+        self.drop_started = self.t
+        self.power_until = self.t + (c.drop_power if c.drop_length is None else c.drop_length)
+        self.drop_reserve = max(c.stall_at + 30, int(self.remaining * 0.15))
         self.events.append(Event(self.t, "drop", self.grind_angle, self.remaining))
 
     def _on_enter_gap(self) -> None:
@@ -333,12 +393,17 @@ class Simulation:
 
     def _grind(self) -> None:
         c = self.cfg
-        d, _ = self._nearest_gap(self.first, self.grind_angle)
+        trapping = self._trapping()
+        if trapping:
+            d = self._solid_offset(self.grind_angle)
+        else:
+            d, _ = self._nearest_gap(self.first, self.grind_angle)
         max_move = c.track_speed / PHYSICS_HZ
         self.grind_angle += max(-max_move, min(max_move, d))
         theta = self.grind_angle
 
-        while self.budget >= 1.0 and self.first < c.rings and (
+        stopped = trapping and self.t >= self.power_until      # held drop is over: no more breaking
+        while not stopped and self.budget >= 1.0 and self.first < c.rings and (
                 self._smashing() or self._in_gap(self.first, theta, self.ring_radius(0))):
             self.first += 1
             self.shift += 1.0
@@ -348,6 +413,7 @@ class Simulation:
             self.events.append(Event(self.t, "pop", theta, self.remaining))
         if self.first >= c.rings:
             self.finished_at = self.t
+            self._end_drop()
             self.grinding = False
             self.boosting = False
             self.events.append(Event(self.t, "finish", theta, 0))
@@ -360,6 +426,7 @@ class Simulation:
     def _bounce(self, theta: float) -> None:
         c = self.cfg
         self.boosting = False
+        self._end_drop()
         nx, ny = math.cos(theta), math.sin(theta)
         dot = self.vx * nx + self.vy * ny
         if dot > 0:
@@ -382,6 +449,8 @@ class Simulation:
             self._decide()
         else:
             self._place_on_wall(theta)
+            if c.drop_length is not None and self.drop_ended == self.t:
+                self._decide()          # held drop just ended: aim this flight too
 
     def _hot_start(self) -> None:
         """Start with the ball already in the deepest gap, breaking rings at t=0."""
@@ -480,6 +549,12 @@ class Simulation:
                 critical = critical or dl - self.t < need * 1.25 + 1.0
                 soon = soon or dl - self.t < need * 1.6 + 2.0
         retime = c.gravity == 0 and bool(self.grid)
+        # Just after a held drop: stay trapped, unless the idle limit or deadline can't afford it.
+        trap_end = -1.0
+        if c.drop_length is not None and self.drop_ended is not None and not self.overdrive:
+            afford = c.deadline is None or c.deadline - self.t > self.remaining / (c.pop_rate * 2.0) + 1.5
+            if afford and since + T_nat + margin <= limit:
+                trap_end = self.drop_ended + self.DROP_TRAP
 
         # Candidates: (k, direction, speed, landing time, edge distance, deviation, angle, on_beat)
         cands = []
@@ -516,6 +591,14 @@ class Simulation:
 
         def speed_pen(cand):
             return abs(cand[2] / base - 1.0) * 30.0     # 10% speed change ~ 3 rings of score
+
+        # 0. Trapped after a held drop: land on solid ring, with a proper flight across.
+        if self.t < trap_end:
+            solid = [x for x in cands if x[4] > math.radians(3) and x[2] == base
+                     and x[3] - self.t >= 0.2 and x[3] - self.last_pop_t <= limit - margin]
+            if solid:
+                take(min(solid, key=lambda x: x[5]))
+                return
 
         # 1. The drop: touch the wall right on it (the armed drop smashes through).
         if not self.drop_done and self.drop_time - self.t < 0.6:

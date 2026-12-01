@@ -92,6 +92,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="'auto' (detect), 'none', or the drop's time in the SONG (seconds)")
     g.add_argument("--drop-at", type=float,
                    help="with --song-start auto: where in the VIDEO the drop should land (default ~55%% in)")
+    g.add_argument("--drop-length", type=float,
+                   help="seconds the ball keeps breaking through (song at normal sound) after the drop "
+                        "before it gets trapped again (default: about 1.2, plus however far the gap goes)")
     g.add_argument("--no-beat-sync", action="store_true", help="don't line breakthroughs up with the beat")
     g.add_argument("--fx-volume", type=float, default=0.6, help="volume of the drop / finale booms (0 = off)")
 
@@ -168,6 +171,9 @@ def main(argv: list[str] | None = None) -> dict:
         except ValueError:
             raise SystemExit("--song-start must be a number of seconds or 'auto'")
 
+    if args.drop_length is not None and not 0.3 <= args.drop_length <= args.max_length:
+        raise SystemExit(f"--drop-length must be between 0.3 and {args.max_length:g} seconds")
+
     from . import audio
 
     theme = load_theme(args.theme)
@@ -192,6 +198,9 @@ def main(argv: list[str] | None = None) -> dict:
         from .beats import analyse_song
         print("Analysing song (tempo, beats, drop)...")
         drop_at = args.drop_at if args.drop_at is not None else round(max_len * 0.55, 1)
+        if args.drop_at is None and args.drop_length is not None:
+            # Make room for a long drop, plus a few trapped seconds and the finish after it.
+            drop_at = max(4.0, min(drop_at, max_len - tail - 0.6 - args.drop_length - 5.0))
         info = analyse_song(args.song, args.song_start, max_len, args.drop, drop_at)
         song_start = info.start
         key = (info.key_root, info.key_mode)
@@ -231,6 +240,12 @@ def main(argv: list[str] | None = None) -> dict:
 
     fastest = args.rings / args.pop_rate
     deadline = max_len - tail - 0.6
+    if args.drop_length is not None:
+        if drop_time is None or args.no_director:
+            print("Note: --drop-length does nothing without a drop (set one with --drop SECONDS).")
+        elif drop_time + args.drop_length > deadline - 2.0:
+            print("Note: that --drop-length runs into the end of the video, so the drop may be cut short. "
+                  "Use a shorter one, or an earlier --drop-at with --song-start auto.")
     if deadline < fastest * 0.5:
         raise SystemExit(f"{args.rings} rings can't break in a {max_len:g}s video; lower --rings "
                          f"or raise --max-length / --pop-rate.")
@@ -241,6 +256,7 @@ def main(argv: list[str] | None = None) -> dict:
     cfg = replace(cfg, director=director, max_idle=args.max_idle, first_break_by=args.first_break,
                   deadline=deadline if director else None, max_seconds=max_len - (tail - args.end_hold),
                   beats=beats if director else (), drop_time=drop_time if director else None,
+                  drop_length=args.drop_length,
                   near_miss=args.near_miss and director,
                   stall_at=args.stall_at if (args.near_miss and director) else 0,
                   hot_start=args.hot_start)
@@ -375,7 +391,9 @@ def main(argv: list[str] | None = None) -> dict:
         tag = f"{names[i]}: " if n > 1 else ""
         print(f"Check {tag}first break {st.first_pop:.2f}s (limit {cfgs[i].first_break_by:g}s), "
               f"longest idle {worst:.2f}s (limit {cfgs[i].max_idle:g}s), "
-              f"near misses {sim.near_misses}, drop {'HIT' if st.drop_hit else ('missed' if st.drop_planned else '-')}")
+              f"near misses {sim.near_misses}, drop {'HIT' if st.drop_hit else ('missed' if st.drop_planned else '-')}"
+              + (f", held {sim.drop_ended - sim.drop_started:.2f}s (asked {args.drop_length:g}s)"
+                 if args.drop_length is not None and sim.drop_ended is not None else ""))
         if director and (st.first_pop > cfgs[i].first_break_by or worst > cfgs[i].max_idle):
             print("WARNING: a rule above was broken -- please report the seed and settings.")
     print(f"Check length {length:.1f}s (limit {args.max_length if not args.fit_song else max_len:.1f}s)")

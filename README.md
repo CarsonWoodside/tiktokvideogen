@@ -116,7 +116,7 @@ After posting, add your views and retention numbers to that sheet to see which v
 |---|---|---|
 | `--songs` | (required) | song files and/or folders |
 | `--count` | 10 | number of videos |
-| `--themes` | all | comma list of themes |
+| `--themes` | all | comma list of themes (see [Themes](#themes)) |
 | `--balls` | 1 | picks from this list, e.g. `1,2,4` |
 | `--rings` | 1500 | picks from this list |
 | `--titles` | auto | `auto`, `none`, or a `.txt` file |
@@ -168,6 +168,29 @@ Run `.venv\Scripts\python generate.py --help` and `.venv\Scripts\python batch.py
 | `--safe-area` | off | shade TikTok's UI areas (debug) |
 | `--loudness LUFS\|off` | -14 | mastering target |
 | `--muffle-cutoff HZ` | 750 | filter cutoff while muffled |
+
+### Themes
+
+Pick one with `--theme NAME` (`batch.py` uses all of them unless you pass `--themes`):
+
+| Theme | Look |
+|---|---|
+| `midnight` | blue / lavender (default) |
+| `ember` | orange and gold |
+| `neon` | pink / cyan synthwave |
+| `mint` | green / teal |
+| `pastel` | soft pink, peach, butter, mint, sky and lilac |
+| `sakura` | cherry-blossom pink on plum |
+| `sunset` | yellow to coral to violet |
+| `ocean` | navy, blue and turquoise |
+| `inferno` | crimson on black |
+| `galaxy` | violet, indigo and magenta |
+| `gold` | champagne and antique gold on black |
+| `mono` | black and white; only the ball has colour |
+| `rainbow` | full spectrum |
+| `toxic` | acid green with purple bands |
+
+For your own, pass a `.json` file (see `themes/example_ice.json`). Its `base` can be any theme above.
 
 ## 6. Files
 
